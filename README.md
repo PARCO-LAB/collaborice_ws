@@ -1,8 +1,9 @@
 # CollaborICE: COMETH integration
 
 ## Installation
+In the home directory: 
 ```
-git clone <repo>
+git clone https://github.com/PARCO-LAB/collaborice_ws.git
 cd collaborice_cometh
 python3 -m virtualenv .venv
 source .venv/bin/activate
@@ -14,6 +15,18 @@ Install realsense ros2 wrapper from [here](https://github.com/IntelRealSense/rea
 Install additional requirements:
 ```
 pip install -r requirements.txt
+```
+
+### Cometh Wrapper
+In the home directory:
+```
+git clone https://github.com/PARCO-LAB/collaborice_cometh_wrapper.git
+```
+
+Back in the main ws:
+```
+cd collaborice_ws
+chmod +x scripts/cometh_node.sh
 ```
 
 ## Usage
@@ -41,6 +54,7 @@ ros2 run human_pose_estimator human_pose_estimator
 ```
 
 ### COMETH node
+
 In the ws folder:
 ```
 ros2 run cometh cometh
