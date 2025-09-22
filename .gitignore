@@ -1,7 +1,16 @@
+.venv/
+.vscode/
+*.pt
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
 *$py.class
+
+
+# ROS
+install/
+log/
 
 # C extensions
 *.so
