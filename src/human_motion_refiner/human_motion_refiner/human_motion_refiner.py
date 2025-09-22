@@ -3,7 +3,7 @@ from rclpy.node import Node
 from message_filters import Subscriber, TimeSynchronizer
 from sensor_msgs.msg import Image
 from visualization_msgs.msg import Marker, MarkerArray
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, Pose
 from custom_msg.msg import SkeletonArray, Skeleton
 import numpy as np
 from cv_bridge import CvBridge
@@ -17,13 +17,6 @@ from FLK import FLK
 
 
 # Define keypoint names (COCO format for YOLOv8 pose model)
-COCO_KEYPOINT_NAMES = [
-    'nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear',
-    'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow',
-    'left_wrist', 'right_wrist', 'left_hip', 'right_hip',
-    'left_knee', 'right_knee', 'left_ankle', 'right_ankle'
-]
-
 COCO_KEYPOINT_NAMES = [
     'Nose', 'LEye', 'REye', 'LEar', 'REar',
     'LShoulder', 'RShoulder', 'LElbow', 'RElbow',
@@ -115,48 +108,6 @@ def hugarian_tracking(prev_ext,now_ext):
             now_ext[n_prev[j]] = now_ext.pop(n_now[col_indices[j]])
     return now_ext
 
-
-def make_skeleton_markers(skeletons: dict, frame_id: str = "map",timestamp = rclpy.clock.Clock().now().to_msg()):
-    """
-    Convert dict of skeleton keypoints into Marker messages for RViz.
-
-    Args:
-        skeletons: dict {id: np.array(17x3)} keypoints in COCO order
-        frame_id: TF frame to use for RViz markers
-
-    Returns:
-        list of visualization_msgs/Marker
-    """
-    markers = []
-    for skel_id, keypoints in skeletons.items():
-        marker = Marker()
-        marker.header.frame_id = frame_id
-        marker.header.stamp = timestamp
-        marker.ns = "skeleton"
-        marker.id = int(skel_id)
-        marker.type = Marker.LINE_LIST
-        marker.action = Marker.ADD
-        marker.scale.x = 0.02  # line thickness
-        r,g,b = id_to_color(int(skel_id))
-        marker.color.r = r
-        marker.color.g = g
-        marker.color.b = b
-        marker.color.a = 1.0
-
-        # Add skeleton lines
-        for i, j in COCO_SKELETON:
-            if np.any(np.isnan(keypoints[i])) or np.any(np.isnan(keypoints[j])):
-                continue
-            p1 = Point(x=float(keypoints[i][0]), y=float(keypoints[i][1]), z=float(keypoints[i][2]))
-            p2 = Point(x=float(keypoints[j][0]), y=float(keypoints[j][1]), z=float(keypoints[j][2]))
-            marker.points.append(p1)
-            marker.points.append(p2)
-
-        markers.append(marker)
-
-    return markers
-
-
 def make_skeleton_markerarray(skeletons: dict,  frame_id: str = "map",timestamp=rclpy.clock.Clock().now().to_msg()):
     """
     Convert dict of skeleton keypoints into a MarkerArray for RViz.
@@ -171,41 +122,41 @@ def make_skeleton_markerarray(skeletons: dict,  frame_id: str = "map",timestamp=
     """
     # arrays = []
     # Fill both markers
-    marker_array = MarkerArray()        
+    r,g,b = 0.0 ,1.0 ,0.0
+
+    # ---- LINE_LIST for bones ----
+    bones = Marker()
+    bones.header.frame_id = frame_id
+    bones.header.stamp = timestamp
+    bones.ns = "skeleton_bones"
+    bones.id = 0
+    bones.type = Marker.LINE_LIST
+    bones.action = Marker.ADD
+    bones.scale.x = 0.02  # line thickness
+    bones.color.a = 1.0
+    bones.color.r = r
+    bones.color.g = g
+    bones.color.b = b
+
+    # ---- SPHERE_LIST for joints ----
+    joints = Marker()
+    joints.header.frame_id = frame_id
+    joints.header.stamp = bones.header.stamp
+    joints.ns = "skeleton_joints"
+    joints.id = 1
+    joints.type = Marker.SPHERE_LIST
+    joints.action = Marker.ADD
+    joints.scale.x = 0.05  # sphere diameter
+    joints.scale.y = 0.05
+    joints.scale.z = 0.05
+    joints.color.a = 1.0
+    joints.color.r = r
+    joints.color.g = g
+    joints.color.b = b
+    marker_array = MarkerArray() 
+
     for skel_id, keypoints in skeletons.items():
-
         keypoints = np.array(keypoints)
-        r,g,b = id_to_color(int(skel_id))
-
-        # ---- LINE_LIST for bones ----
-        bones = Marker()
-        bones.header.frame_id = frame_id
-        bones.header.stamp = timestamp
-        bones.ns = "skeleton_bones"
-        bones.id = 0
-        bones.type = Marker.LINE_LIST
-        bones.action = Marker.ADD
-        bones.scale.x = 0.02  # line thickness
-        bones.color.a = 1.0
-        bones.color.r = r
-        bones.color.g = g
-        bones.color.b = b
-
-        # ---- SPHERE_LIST for joints ----
-        joints = Marker()
-        joints.header.frame_id = frame_id
-        joints.header.stamp = bones.header.stamp
-        joints.ns = "skeleton_joints"
-        joints.id = 1
-        joints.type = Marker.SPHERE_LIST
-        joints.action = Marker.ADD
-        joints.scale.x = 0.05  # sphere diameter
-        joints.scale.y = 0.05
-        joints.scale.z = 0.05
-        joints.color.a = 1.0
-        joints.color.r = r
-        joints.color.g = g
-        joints.color.b = b
 
         # Add bones
         for i, j in COCO_SKELETON:
@@ -222,8 +173,8 @@ def make_skeleton_markerarray(skeletons: dict,  frame_id: str = "map",timestamp=
                 continue
             joints.points.append(Point(x=float(kp[0]), y=float(kp[1]), z=float(kp[2])))
 
-        marker_array.markers.append(bones)
-        marker_array.markers.append(joints)
+    marker_array.markers.append(bones)
+    marker_array.markers.append(joints)
         # arrays.append(marker_array)
 
     return marker_array
@@ -282,13 +233,13 @@ class MotionRefiner(Node):
                 now = hugarian_tracking(prev,now)
             prev = now
         
+        # Filtering time
         if now:
-            # Filtering time
             for incoming_id, incoming_measures in now.items():
                 incoming_measures = incoming_measures.reshape(-1, 1)
                 if incoming_id not in list(self.skeletons.keys()):
                     print(incoming_id,'is new')
-                    flk = FLK( fs=30, skeleton=incoming_measures, keypoints=COCO_KEYPOINT_NAMES,latency=0)
+                    flk = FLK( fs=30, skeleton=incoming_measures, keypoints=COCO_KEYPOINT_NAMES,latency=0, ema_filter_value=0.5)
                     flk.akf.is_RNN_enabled = False
                     self.skeletons[incoming_id] = flk
                 else:
@@ -298,10 +249,31 @@ class MotionRefiner(Node):
                         filtered_skeleton = self.skeletons[incoming_id].predict()
                     now[incoming_id] = np.array(filtered_skeleton).reshape(-1,3)
             
-            # Publish the filtered results 
-            # markers = make_skeleton_markerarray(now, frame_id="camera", timestamp=pose_msg.header.stamp)
-            # for marker in markers:
-            #     self.marker_pub.publish(marker)
+
+            # Publish result as SkeltonArray
+            skeleton_array = SkeletonArray()
+            skeleton_array.header = rgb_msg.header  # Global header (timestamp + frame)
+            for person_id, keypoints in now.items():
+                keypoints = np.array(keypoints)
+                skeleton = Skeleton()
+                skeleton.header = rgb_msg.header
+                skeleton.person_id = person_id
+                for idx,name in enumerate(COCO_KEYPOINT_NAMES):
+                    if np.isnan(keypoints[idx,0]):
+                        continue 
+                    # Create Pose for this keypoint
+                    pose = Pose()
+                    pose.position.x = keypoints[idx,0]
+                    pose.position.y = keypoints[idx,1]
+                    pose.position.z = keypoints[idx,2]
+                    pose.orientation.w = 1.0  # identity quaternion
+                    skeleton.keypoints.append(pose)
+                    skeleton.keypoint_names.append(name)
+                # Add this skeleton to the array
+                skeleton_array.skeletons.append(skeleton)
+            self.refined_pose_pub.publish(skeleton_array)
+
+            # Publish for RVIZ
             makers = make_skeleton_markerarray(now, frame_id="camera", timestamp=pose_msg.header.stamp)
             self.marker_pub.publish(makers)
             

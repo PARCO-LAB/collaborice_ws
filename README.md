@@ -1,4 +1,4 @@
-# CollaborICE: COMETH integration
+# CollaborICE motion refiner workspace
 
 ## Installation
 In the home directory: 
@@ -54,12 +54,7 @@ ros2 run human_pose_estimator human_pose_estimator
 
 In the ws folder:
 ```
-ros2 run cometh cometh
-```
-
-In case it does not work:
-```
-.venv/bin/python3 install/cometh/lib/cometh/cometh
+ros2 run human_motion_refiner human_motion_refiner
 ```
 
 ### Visualization
