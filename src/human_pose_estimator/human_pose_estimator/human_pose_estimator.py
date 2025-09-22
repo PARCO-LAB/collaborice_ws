@@ -38,6 +38,13 @@ COCO_KEYPOINT_NAMES = [
     'left_knee', 'right_knee', 'left_ankle', 'right_ankle'
 ]
 
+COCO_KEYPOINT_NAMES = [
+    'Nose', 'LEye', 'REye', 'LEar', 'REar',
+    'LShoulder', 'RShoulder', 'LElbow', 'RElbow',
+    'LWrist', 'RWrist', 'LHip', 'RHip',
+    'LKnee', 'RKnee', 'LAnkle', 'RAnkle'
+]
+
 class HumanPose3DEstimator(Node):
     def __init__(self):
         super().__init__('human_pose_3d_estimator')

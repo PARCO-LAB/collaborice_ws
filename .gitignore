@@ -12,6 +12,8 @@ __pycache__/
 install/
 log/
 
+src/human_motion_refiner/human_motion_refiner/FLK
+
 # C extensions
 *.so
 

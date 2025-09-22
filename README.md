@@ -17,17 +17,14 @@ Install additional requirements:
 pip install -r requirements.txt
 ```
 
-### Cometh Wrapper
+### Human Motion Refiner
 In the home directory:
 ```
-git clone https://github.com/PARCO-LAB/collaborice_cometh_wrapper.git
+cd src/human_motion_refiner/human_motion_refiner
+git clone https://github.com/PARCO-LAB/FLK.git
 ```
+And then follow the instruction of the [FLK page](https://github.com/PARCO-LAB/FLK)
 
-Back in the main ws:
-```
-cd collaborice_ws
-chmod +x scripts/cometh_node.sh
-```
 
 ## Usage
 ### RGB-D Camera node
