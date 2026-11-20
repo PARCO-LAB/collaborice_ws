@@ -17,6 +17,8 @@ find_package(geometry_msgs REQUIRED)
 set(msg_files
   "msg/Skeleton.msg"
   "msg/SkeletonArray.msg"
+  "msg/SmplxPerson.msg"
+  "msg/SmplxArray.msg"
 )
 
 rosidl_generate_interfaces(${PROJECT_NAME}

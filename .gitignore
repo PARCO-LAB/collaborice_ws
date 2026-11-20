@@ -13,6 +13,11 @@ install/
 log/
 
 src/human_motion_refiner/human_motion_refiner/FLK
+src/human_smplx_estimator/human_smplx_estimator/multihmr
+src/human_smplx_estimator/human_smplx_estimator/wilor
+
+# Recordings and datasets
+data/
 
 # C extensions
 *.so
