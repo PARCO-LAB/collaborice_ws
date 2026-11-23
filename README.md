@@ -1,11 +1,117 @@
 # CollaborICE motion refiner workspace
 
-## Installation
-In the home directory: 
+## Quick start: real-time SMPL-X from an RGB-D stream
+Step-by-step guide to set up a fresh machine and run `smplx_realtime` (RGB-D camera -> Multi-HMR + depth refinement + WiLoR hands -> `/human_smplx`).
+The detailed description of every node and parameter is in the sections below.
+
+### 0. Requirements
+- Ubuntu with ROS 2 (tested: Ubuntu 24.04, ROS 2 Jazzy, Python 3.12) and an NVIDIA GPU with a recent driver. **CUDA is mandatory**: the nodes
+  use `torch.device('cuda')`. Tested on an RTX 4090 (about 24 ms/frame, 30 Hz); a slower GPU just drops frames.
+- An RGB-D camera that publishes colour, `camera_info` and depth aligned to colour (RealSense D4xx).
+- Accounts and licences (free, non-commercial) for the SMPL-X and MANO models, see steps 2 and 3.
+- System packages:
+```
+sudo apt install git wget python3-virtualenv python3-colcon-common-extensions \
+     ros-$ROS_DISTRO-cv-bridge ros-$ROS_DISTRO-realsense2-camera ros-$ROS_DISTRO-rviz2
+```
+(`ros-$ROS_DISTRO-realsense2-camera` is the apt build of the RealSense ROS wrapper; alternatively build it from
+[realsense-ros](https://github.com/IntelRealSense/realsense-ros).)
+
+### 1. Clone and Python environment
+```
+source /opt/ros/$ROS_DISTRO/setup.bash
+cd ~
+git clone https://github.com/PARCO-LAB/collaborice_ws.git
+cd collaborice_ws
+python3 -m virtualenv --system-site-packages .venv    # --system-site-packages keeps rclpy / cv_bridge visible
+source .venv/bin/activate
+pip install -r requirements.txt
+python -c "import torch; print(torch.cuda.is_available())"   # must print True
+```
+`requirements.txt` pins torch 2.7.0 (default CUDA 12.6 wheels from PyPI), numpy 1.26.4 and opencv-python 4.11.0.86: do not upgrade them
+(`pip install mediapipe` can change numpy/opencv, see the optional step below).
+
+### 2. Multi-HMR (body)
+```
+cd src/human_smplx_estimator/human_smplx_estimator
+git clone https://github.com/naver/multi-hmr.git multihmr
+```
+- Register at [smpl-x.is.tue.mpg.de](https://smpl-x.is.tue.mpg.de), download `SMPLX_NEUTRAL.npz` and put it in `multihmr/models/smplx/`.
+- Download `smpl_mean_params.npz` into `multihmr/models/` (the URL is in `multihmr/demo.py`).
+- The checkpoint (`multiHMR_672_S` for real time) is downloaded automatically into `multihmr/models/multiHMR/` on the first run.
+
+### 3. WiLoR (fingers and wrist)
+```
+git clone https://github.com/rolpotamias/WiLoR.git wilor
+wget https://huggingface.co/spaces/rolpotamias/WiLoR/resolve/main/pretrained_models/wilor_final.ckpt -P wilor/pretrained_models/
+mkdir -p wilor/mano_data
+```
+Register at [mano.is.tue.mpg.de](https://mano.is.tue.mpg.de), download MANO and copy `MANO_RIGHT.pkl` into `wilor/mano_data/`.
+The WiLoR hand detector is not needed. Without the `wilor` folder the nodes start with `use_hands` disabled (a warning is logged).
+
+Expected layout (the folders `multihmr/` and `wilor/` are gitignored, so they must be recreated on every machine):
+```
+src/human_smplx_estimator/human_smplx_estimator/
+|-- multihmr/models/smplx/SMPLX_NEUTRAL.npz
+|-- multihmr/models/smpl_mean_params.npz
+`-- wilor/
+    |-- mano_data/MANO_RIGHT.pkl
+    `-- pretrained_models/wilor_final.ckpt
+```
+
+### 4. Build
+```
+cd ~/collaborice_ws
+colcon build --packages-select custom_msg human_smplx_estimator
+source install/setup.bash
+```
+Build **without** `--symlink-install` (it writes a `#!/usr/bin/python3` shebang that bypasses the venv, so torch is not found) and rebuild after every
+code change. Optional sanity check: `python -m pytest src/human_smplx_estimator/test/test_core.py`.
+
+### 5. Run
+Every terminal needs ROS, the venv and the workspace:
+```
+source /opt/ros/$ROS_DISTRO/setup.bash
+source ~/collaborice_ws/.venv/bin/activate
+source ~/collaborice_ws/install/setup.bash
+```
+Terminal 1 - camera (`align_depth.enable:=true` is required):
+```
+ros2 launch realsense2_camera rs_launch.py depth_module.depth_profile:=1280x720x30 pointcloud.enable:=false align_depth.enable:=true
+```
+Terminal 2 - real-time SMPL-X:
+```
+ros2 run human_smplx_estimator smplx_realtime
+```
+Terminal 3 - check the output:
+```
+ros2 topic hz /human_smplx
+ros2 topic echo /human_smplx --once
+```
+Inputs (RealSense defaults, override with `rgb_topic`, `info_topic`, `depth_topic`): `/camera/camera/color/image_raw`,
+`/camera/camera/color/camera_info`, `/camera/camera/aligned_depth_to_color/image_raw`.
+Outputs: `/human_smplx` (`custom_msg/SmplxArray`) and `/human_poses_smplx` (COCO-style `SkeletonArray`).
+
+Useful options (`--ros-args -p name:=value`): `use_depth:=false` (RGB only, much less accurate in depth), `use_hands:=false` (frees GPU, fewer dropped frames),
+`max_hz`, `hands_hz`, `model_name`. The node logs fps in/out, dropped frames and per-stage times every `stats_period` seconds.
+
+To record the output to an AMASS-style `.npz` run `smplx_recorder` (see below).
+
+### 6. Troubleshooting
+- `No module named torch` / `rclpy`: the venv is not active, the venv was created without `--system-site-packages`, or the package was built with `--symlink-install`.
+- `CUDA` errors / `torch.cuda.is_available()` is `False`: check the NVIDIA driver (`nvidia-smi`) and that the torch wheel matches it.
+- The node starts but never publishes: check that all three input topics exist and carry data (`ros2 topic hz ...`) and that depth is aligned to colour. With `use_depth:=false` the depth topic is not needed.
+- `hands disabled` warning: the `wilor` folder, `wilor_final.ckpt` or `MANO_RIGHT.pkl` is missing.
+- Multi-HMR cannot find `SMPLX_NEUTRAL.npz`: it must be in `multihmr/models/smplx/` (the node `chdir`s into `multihmr/`).
+- Do not run `smplx_realtime`, `smplx_offline` and `human_smplx_estimator` together: they use the same topics.
+- To stop a node, `kill -9` the python process (the `ros2 run` wrapper survives). Do not use `pkill -f` with a pattern that matches your own command line.
+
+## Installation (all packages)
+The Quick start above covers the SMPL-X pipeline only. For the whole workspace (YOLOv8 pose estimator and the FLK refiner too), in the home directory:
 ```
 git clone https://github.com/PARCO-LAB/collaborice_ws.git
-cd collaborice_cometh
-python3 -m virtualenv .venv
+cd collaborice_ws
+python3 -m virtualenv --system-site-packages .venv
 source .venv/bin/activate
 ```
 
@@ -138,4 +244,4 @@ ros2 run human_motion_refiner human_motion_refiner
 To visualize the pipeline:
 ```
 ros2 run rviz2 rviz2
-​```
+```
