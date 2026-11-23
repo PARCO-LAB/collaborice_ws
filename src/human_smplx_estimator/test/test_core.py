@@ -149,3 +149,41 @@ def test_arm_ik_identity_and_lengths():
         assert np.linalg.norm(new[sh]-joints[sh]) < .2
     d1=shifted[2]-joints[17]; d2=new[19]-new[17]
     assert np.degrees(np.arccos(np.clip(d1@d2/np.linalg.norm(d1)/np.linalg.norm(d2),-1,1))) < 2
+
+
+def test_measure_from_patches_matches_direct():
+    import numpy as np
+    from human_smplx_estimator import arm_refine as ar
+    rng = np.random.default_rng(0)
+    depth = (1500 + rng.integers(-20, 20, (480, 848))).astype(np.uint16)
+    depth[200:210, 300:310] = 0
+    K = (600.0, 600.0, 424.0, 240.0)
+    j = np.array([[(305 - 424) / 600 * 1.5, (205 - 240) / 600 * 1.5, 1.5]] + [[0.1 * k, 0.05 * k, 1.52] for k in range(1, 4)]
+                 + [[10.0, 0, 1.5], [0.0, 0.0, 0.05]])      # one outside the image, one too close
+    a = ar.measure_joint_depth(depth, j, K)
+    b = ar.measure_from_patches(ar.joint_patches(depth, j, K), j)
+    assert np.allclose(a[0], b[0], equal_nan=True) and np.allclose(a[1], b[1], equal_nan=True)
+
+
+def test_merge_tracks_only_disjoint_nearby_fragments():
+    import numpy as np
+    from human_smplx_estimator.smplx_offline import merge_tracks
+    rec = lambda x: dict(pelvis=np.array([x, 0.0, 2.0]))
+    main = {i: rec(0.0) for i in range(0, 100)} | {i: rec(0.0) for i in range(200, 300)}
+    frag = {i: rec(0.1) for i in range(100, 200)}                   # fills the gap near the main track: same person
+    far = {i: rec(3.0) for i in range(100, 200)}                    # also disjoint but 3 m away: someone else
+    concurrent = {i: rec(0.1) for i in range(0, 100)}               # co-exists with the main track: another person
+    out, ids = merge_tracks({0: main, 1: frag, 2: far, 3: concurrent}, 0)
+    assert ids == [1] and len(out) == 300
+    out, ids = merge_tracks({0: main, 2: far, 3: concurrent}, 0)
+    assert ids == [] and len(out) == 200
+
+
+def test_merge_tracks_interleaved_ids_of_one_person():
+    import numpy as np
+    from human_smplx_estimator.smplx_offline import merge_tracks
+    rec = lambda: dict(pelvis=np.array([0.0, 0.0, 2.0]))
+    a = {i: rec() for i in range(0, 200) if i % 3}              # one person whose detections alternate between two ids
+    b = {i: rec() for i in range(0, 200) if not i % 3}
+    out, ids = merge_tracks({0: a, 1: b}, 0)
+    assert ids == [1] and len(out) == 200

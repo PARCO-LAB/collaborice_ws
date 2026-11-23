@@ -54,6 +54,9 @@ class SmplxOffline(Node):
         d('ik_iters', 300)
         d('lowpass_hz', 8.0)              # 0 = off
         d('fps', 0.0)                     # 0 = from timestamps
+        d('save_patches', True)           # keep 21x21 depth patches around the arm joints in <output>_records.pkl (for re-tuning)
+        d('depth_recenter', True)         # shift the whole body along the viewing ray by the sequence-wide depth bias measured at the shoulders
+        d('main_only', False)             # save only the track with most frames (the main subject)
         d('use_hands', True)              # WiLoR fingers + wrist (needs the wilor clone, see README)
         d('hands_fp16', False)
         d('wrist_max_deg', 110.0)
@@ -62,7 +65,7 @@ class SmplxOffline(Node):
         g = lambda n: self.get_parameter(n).value
         self.p = {n: g(n) for n in ('det_thresh', 'nms_kernel_size', 'use_depth', 'output', 'save_raw', 'idle_timeout',
                                     'hold_on_miss', 'min_track_frames', 'median_window', 'w_shoulder', 'w_elbow',
-                                    'w_wrist', 'ik_iters', 'lowpass_hz', 'fps', 'use_hands', 'hands_fp16', 'wrist_max_deg', 'hands_refine', 'hands_fit_sigma_f')}
+                                    'w_wrist', 'ik_iters', 'lowpass_hz', 'fps', 'use_hands', 'hands_fp16', 'wrist_max_deg', 'hands_refine', 'hands_fit_sigma_f', 'main_only', 'save_patches', 'depth_recenter')}
         self.runner = MultiHMRRunner(g('model_name'), device='cuda', log=self.get_logger().info)
         self.hands = None
         if self.p['use_hands']:
@@ -134,6 +137,8 @@ class SmplxOffline(Node):
                 rec = dict(rot=p['rotvec'], betas=p['betas'], pelvis=p['pelvis'], j6=p['j3d'][ar.SMPLX_IDX], score=p['score'], hand=hd,
                            mp=mp_lm[i])
                 rec['dz'], rec['sp'] = ar.measure_joint_depth(depth, rec['j6'], K) if depth is not None else (np.full(6, np.nan),) * 2
+                if depth is not None and self.p['save_patches']:
+                    rec['patch'] = ar.joint_patches(depth, rec['j6'], K)
                 self.data.setdefault(tr.id, {})[idx] = rec
             n += 1
             if n % 100 == 0:
@@ -177,10 +182,15 @@ class SmplxOffline(Node):
         import pickle
         with open(stem + '_records.pkl', 'wb') as fh:       # per-frame data, so a failed refinement does not lose the run
             pickle.dump(dict(stamps=stamps, data=self.data, K=self.K), fh)
-        multi = sum(len(v) >= self.p['min_track_frames'] for v in self.data.values()) > 1
-        for tid, frames in self.data.items():
-            if len(frames) < self.p['min_track_frames']:
-                continue
+        tracks = {t: f for t, f in self.data.items() if len(f) >= self.p['min_track_frames']}
+        if self.p['main_only'] and tracks:
+            main = max(tracks, key=lambda t: len(tracks[t]))
+            merged = merge_tracks(tracks, main)
+            self.get_logger().info(f'main_only: keeping track {main} ({len(tracks[main])} frames) of {len(tracks)}'
+                                   + (f', merged with fragments {merged[1]} -> {len(merged[0])} frames' if merged[1] else ''))
+            tracks = {main: merged[0]}
+        multi = len(tracks) > 1
+        for tid, frames in tracks.items():
             path = f'{stem}_id{tid}.npz' if multi else stem + '.npz'
             try:
                 self.save_track(tid, frames, stamps, path)
@@ -200,10 +210,15 @@ class SmplxOffline(Node):
         ts = stamps[idxs]
         rot = np.stack([r['rot'] for r in recs]).reshape(len(recs), 53, 3)
         betas = np.median(np.stack([r['betas'] for r in recs]), axis=0)
-        go_a, trans_a = cam_to_amass(rot[:, 0], np.stack([r['pelvis'] for r in recs]), betas, self.pelvis_rest)
-        poses = assemble_poses(go_a, rot[:, 1:22].reshape(-1, 63), rot[:, 52], rot[:, 22:52].reshape(-1, 90))
         fps = self.p['fps'] or 1.0 / float(np.median(np.diff(ts)))
-        base = amass_dict(poses, trans_a, betas, fps)
+
+        def make_base(pelvis):
+            go_a, trans_a = cam_to_amass(rot[:, 0], pelvis, betas, self.pelvis_rest)
+            poses = assemble_poses(go_a, rot[:, 1:22].reshape(-1, 63), rot[:, 52], rot[:, 22:52].reshape(-1, 90))
+            return amass_dict(poses, trans_a, betas, fps)
+
+        pelvis = np.stack([r['pelvis'] for r in recs])
+        base = make_base(pelvis)
         if self.p['save_raw']:
             np.savez(os.path.splitext(path)[0] + '_raw.npz', **base)
         new = base
@@ -211,6 +226,16 @@ class SmplxOffline(Node):
             w = (self.p['w_shoulder'], self.p['w_elbow'], self.p['w_wrist'])
             j6 = np.stack([r['j6'] for r in recs])
             dz, sp = np.stack([r['dz'] for r in recs]), np.stack([r['sp'] for r in recs])
+            if self.p['depth_recenter'] and 'patch' in recs[0]:
+                patches = np.stack([r['patch'] for r in recs])
+                off = ar.body_depth_offset(patches, j6)
+                self.get_logger().info(f'track {tid}: body depth bias measured at the shoulders: {off * 100:+.1f} cm')
+                if abs(off) > 0.02:                   # translate the whole body along the pelvis ray; the image projection is unchanged
+                    shift = pelvis * (off / pelvis[:, 2:3])
+                    pelvis, j6 = pelvis + shift, j6 + shift[:, None]
+                    base = make_base(pelvis)
+                    res = [ar.measure_from_patches(patches[k], j6[k]) for k in range(len(recs))]
+                    dz, sp = np.stack([r[0] for r in res]), np.stack([r[1] for r in res])
             targets, good = ar.offline_targets(j6, dz, sp, w, self.p['median_window'])
             self.get_logger().info(f'track {tid}: usable depth measurements per joint {dict(zip(ar.JN, good.mean(0).round(2)))}')
             new = ar.ik_offline(base, targets, self.models_dir, iters=int(self.p['ik_iters']))
@@ -233,6 +258,30 @@ class SmplxOffline(Node):
         np.savez(path, **new)
         np.save(os.path.splitext(path)[0] + '_stamps.npy', ts)
         self.get_logger().info(f'saved track {tid}: {len(recs)} frames ({int(valid.sum())} detected) @ {fps:.1f} fps -> {path}')
+
+
+def merge_tracks(tracks, main, max_overlap=0.05, max_jump=0.5):
+    """Fragments of the main subject (the tracker loses a person that is not detected for a while, or alternates between two ids on
+    nearly identical detections) are merged into the main track: a fragment qualifies when it shares (almost) no frame with the track
+    (a person cannot be two tracks at once) and its pelvis stays within max_jump metres (median) of the main track's pelvis at the
+    nearest frame in time. Returns (frames dict, merged ids)."""
+    frames = dict(tracks[main])
+    merged = []
+    for tid in sorted((t for t in tracks if t != main), key=lambda t: -len(tracks[t])):
+        other = tracks[tid]
+        overlap = sum(i in frames for i in other) / len(other)
+        if overlap > max_overlap:
+            continue
+        ids = np.array(sorted(frames))
+        pel = np.stack([frames[int(i)]['pelvis'] for i in ids])
+        oi = np.array(sorted(other))
+        pos = np.clip(np.searchsorted(ids, oi), 1, len(ids) - 1)
+        near = np.where(np.abs(ids[pos - 1] - oi) <= np.abs(ids[pos] - oi), pos - 1, pos)
+        dist = np.linalg.norm(np.stack([other[int(i)]['pelvis'] for i in oi]) - pel[near], axis=1)
+        if np.median(dist) <= max_jump:
+            frames.update({i: r for i, r in other.items() if i not in frames})
+            merged.append(tid)
+    return frames, merged
 
 
 def main(args=None):

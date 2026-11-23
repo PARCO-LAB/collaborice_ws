@@ -50,6 +50,54 @@ def measure_joint_depth(depth, joints_cam, K, win=4, band=0.12, min_pix=8):
     return dz, spread
 
 
+def joint_patches(depth, joints_cam, K, half=10):
+    """(6, 2*half+1, 2*half+1) uint16 depth patches (mm, 0 = invalid or outside the image) centred on the projected joints, so that
+    measure_from_patches can re-tune the depth measurement later without the images."""
+    fx, fy, cx, cy = K
+    h, w = depth.shape
+    out = np.zeros((6, 2 * half + 1, 2 * half + 1), np.uint16)
+    for j in range(6):
+        x, y, z0 = joints_cam[j]
+        if z0 <= 0.1:
+            continue
+        ui, vi = int(round(fx * x / z0 + cx)), int(round(fy * y / z0 + cy))
+        v0, v1, u0, u1 = max(vi - half, 0), min(vi + half + 1, h), max(ui - half, 0), min(ui + half + 1, w)
+        if v0 >= v1 or u0 >= u1:
+            continue
+        out[j, v0 - (vi - half):v1 - (vi - half), u0 - (ui - half):u1 - (ui - half)] = depth[v0:v1, u0:u1]
+    return out
+
+
+def measure_from_patches(patches, joints_cam, win=4, band=0.12, min_pix=8):
+    """Same result as measure_joint_depth, computed from joint_patches() (win <= half)."""
+    half = patches.shape[1] // 2
+    dz = np.full(6, np.nan)
+    spread = np.full(6, np.nan)
+    for j in range(6):
+        z0 = joints_cam[j][2]
+        if z0 <= 0.1:
+            continue
+        p = patches[j, half - win:half + win + 1, half - win:half + win + 1].astype(np.float32).ravel() / 1000.0
+        p = p[(p > 0) & (np.abs(p - z0) < band)]
+        if len(p) < min_pix:
+            continue
+        m = np.median(p)
+        dz[j] = m + RAD[j] - z0
+        spread[j] = 1.4826 * np.median(np.abs(p - m))
+    return dz, spread
+
+
+def body_depth_offset(patches, j6, joints=(0, 1), band=0.4, max_spread=0.03, min_frames=30):
+    """Sequence-wide depth bias of the monocular body (m, positive = the body is really farther): median over frames of the surface depth
+    measured at the shoulders (wide search band) + skin offset - predicted depth. Multi-HMR can be off by 15-20 cm for a whole sequence,
+    which is more than the +-12 cm acceptance band of the per-joint measurements. Returns 0 when too few frames are measurable."""
+    vals = []
+    for k in range(len(patches)):
+        dz, sp = measure_from_patches(patches[k], j6[k], band=band)
+        vals.extend(dz[j] for j in joints if np.isfinite(dz[j]) and sp[j] < max_spread)
+    return float(np.median(vals)) if len(vals) >= min_frames else 0.0
+
+
 def _ray_targets(Jc, z):
     return Jc / Jc[..., 2:3] * z[..., None]
 
