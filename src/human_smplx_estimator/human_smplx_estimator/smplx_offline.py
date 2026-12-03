@@ -72,13 +72,13 @@ class SmplxOffline(Node):
             try:
                 self.hands = WiLoRHands(fp16=self.p['hands_fp16'], log=self.get_logger().info)
             except Exception as e:
-                self.get_logger().warn(f'hands disabled: {e}')
+                self.get_logger().warning(f'hands disabled: {e}')
         self.mp = None
         if self.hands is not None and self.p['hands_refine']:
             try:
                 self.mp = MediaPipeHands()
             except Exception as e:
-                self.get_logger().warn(f'MediaPipe refinement disabled: {e}')
+                self.get_logger().warning(f'MediaPipe refinement disabled: {e}')
         self.models_dir = find_multihmr() + '/models'
         self.pelvis_rest = PelvisRest(f'{self.models_dir}/smplx/SMPLX_NEUTRAL.npz')
         self.tracker = Tracker(max_dist=0.8, max_missed=10 ** 6)

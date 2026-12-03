@@ -39,6 +39,7 @@ class Viewer:
         camera_fovy=45.0,
         show_floor=True,
         show_camera_info=False,
+        fullscreen=False,
     ):
         self.screenWidth = width
         self.screenHeight = height
@@ -54,6 +55,9 @@ class Viewer:
         SetConfigFlags(window_flags)
         InitWindow(self.screenWidth, self.screenHeight, title)
         SetTargetFPS(target_fps)
+        # ESC leaves the full screen first, and only closes the viewer when windowed (see _handle_fullscreen_keys)
+        SetExitKey(KEY_NULL)
+        self._quit = False
 
         # Inizializzazione Shaders
         self._init_shaders()
@@ -99,17 +103,61 @@ class Viewer:
         self.shadowMap = LoadShadowMap(self.shadowWidth, self.shadowHeight)    
         
         # Inizializzazione Buffer
-        self.gbuffer = LoadGBuffer(self.screenWidth, self.screenHeight)
-        self.lighted = LoadRenderTexture(self.screenWidth, self.screenHeight)
-        self.ssaoFront = LoadRenderTexture(self.screenWidth, self.screenHeight)
-        self.ssaoBack = LoadRenderTexture(self.screenWidth, self.screenHeight)
-        self.finalOutput = LoadRenderTexture(self.screenWidth, self.screenHeight)
+        self._load_buffers()
         
+        if fullscreen and not hidden_window:
+            self.set_fullscreen(True)  # the buffers follow the new size at the first render()
+
         # Video Writer
         if self.is_recording:
             print("Inizializzazione VideoWriter...")
             fourcc = cv2.VideoWriter_fourcc(*'mp4v') 
             self.video_writer = cv2.VideoWriter(video_path, fourcc, float(target_fps), (self.screenWidth, self.screenHeight))
+
+    # --- FULL SCREEN ---
+    def is_fullscreen(self):
+        return bool(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
+
+    def set_fullscreen(self, enable):
+        """Borderless full screen on the current monitor (no video mode change). F11 / Alt+Enter toggle it.
+        Ignored while recording: the video has a fixed frame size."""
+        if self.is_recording:
+            print("[Warning] Full screen is disabled while recording a video.")
+            return
+        if bool(enable) != self.is_fullscreen():
+            ToggleBorderlessWindowed()
+
+    def _handle_fullscreen_keys(self):
+        if IsKeyPressed(KEY_F11) or (IsKeyDown(KEY_LEFT_ALT) and IsKeyPressed(KEY_ENTER)):
+            self.set_fullscreen(not self.is_fullscreen())
+        elif IsKeyPressed(KEY_ESCAPE):
+            if self.is_fullscreen():
+                self.set_fullscreen(False)
+            else:
+                self._quit = True
+
+    def _load_buffers(self):
+        self.gbuffer = LoadGBuffer(self.screenWidth, self.screenHeight)
+        self.lighted = LoadRenderTexture(self.screenWidth, self.screenHeight)
+        self.ssaoFront = LoadRenderTexture(self.screenWidth, self.screenHeight)
+        self.ssaoBack = LoadRenderTexture(self.screenWidth, self.screenHeight)
+        self.finalOutput = LoadRenderTexture(self.screenWidth, self.screenHeight)
+
+    def _unload_buffers(self):
+        UnloadRenderTexture(self.lighted)
+        UnloadRenderTexture(self.ssaoBack)
+        UnloadRenderTexture(self.ssaoFront)
+        UnloadGBuffer(self.gbuffer)
+        UnloadRenderTexture(self.finalOutput)
+
+    def _sync_buffers_to_window(self):
+        """Recreates the screen-sized render targets when the window size changed (full screen on/off)."""
+        w, h = GetScreenWidth(), GetScreenHeight()
+        if self.is_recording or w <= 0 or h <= 0 or (w, h) == (self.screenWidth, self.screenHeight):
+            return
+        self._unload_buffers()
+        self.screenWidth, self.screenHeight = w, h
+        self._load_buffers()
 
     def _get_res_path(self, filename):
         """Costruisce il percorso assoluto per le risorse e lo codifica in bytes per raylib."""
@@ -224,7 +272,7 @@ class Viewer:
 
     def is_running(self):
         """Verifica se la finestra è ancora aperta."""
-        return not WindowShouldClose()
+        return not (self._quit or WindowShouldClose())
 
     def enable_camera_info(self, x=10, y=10, font_size=20, color=BLACK):
         if self.camera_info_text is None:
@@ -254,6 +302,8 @@ class Viewer:
     def render(self):
         """Esegue un singolo frame del loop di rendering."""
         self.animation_frame += 1
+        self._handle_fullscreen_keys()
+        self._sync_buffers_to_window()
 
         # Aggiornamento Camera dinamica
         self.shadowLight.target = Vector3(0, 0.0, 0)
@@ -502,12 +552,8 @@ class Viewer:
             self.video_writer.release()
             print("Video salvato con successo.")
 
-        UnloadRenderTexture(self.lighted)
-        UnloadRenderTexture(self.ssaoBack)
-        UnloadRenderTexture(self.ssaoFront)
-        UnloadGBuffer(self.gbuffer)
+        self._unload_buffers()
         UnloadShadowMap(self.shadowMap)
-        UnloadRenderTexture(self.finalOutput)
         
         [sph.unload() for sph in self.active_spheres]
         [ske.unload() for ske in self.active_skeletons]

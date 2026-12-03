@@ -9,6 +9,7 @@
 
   <depend>custom_msg</depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>human_smplx_estimator</exec_depend>
 
   <test_depend>ament_copyright</test_depend>

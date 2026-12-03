@@ -68,7 +68,7 @@ class SmplxRealtime(Node):
             try:
                 self.hands = WiLoRHands(fp16=self.p['hands_fp16'], log=self.get_logger().info)
             except Exception as e:
-                self.get_logger().warn(f'hands disabled: {e}')
+                self.get_logger().warning(f'hands disabled: {e}')
         self.hand_results, self.hand_job, self.hand_event = {}, None, threading.Event()
         self.last_hand_submit, self.hand_updates, self.hand_ms = 0.0, 0, []
 

@@ -120,14 +120,20 @@ of the newest `/human_smplx` message. Needs a display; `raylib` comes from `requ
 
 ```bash
 ros2 run smplx_viewer smplx_viewer
-ros2 run smplx_viewer smplx_viewer --ros-args -p camera_tilt_deg:=15.0 -p camera_height:=1.3   # level floor
+ros2 run smplx_viewer smplx_viewer --ros-args -p depth_topic:='' -p camera_tilt_deg:=15.0   # no depth: give the camera pitch
 ```
 
 - Camera: Ctrl + left drag orbit, Ctrl + right drag pan, wheel zoom, Esc closes. The default view looks from the RGB-D camera.
 - Multi-person: every message is the full set of people. One mesh per person, coloured by `person_id` (8 colours),
   at most `max_persons`. A person missing from a message disappears immediately; everybody is hidden after
   `timeout` s without messages.
-- Floor: one floor for everybody, at the lowest vertex of all people (smoothed), or fixed with `camera_height`.
+- Floor: one plane, common to all the people, fitted on the aligned depth image of the RealSense (robust RANSAC,
+  refitted every `floor_period` s and smoothed; the log prints the camera height and pitch it found). Without depth
+  it is levelled with `camera_tilt_deg`.
+- Floor contact (`ground_contact`, on by default): every person is moved vertically so that the lower of the two feet
+  touches the common floor; the other foot can be lifted, no foot goes through the floor. Only the display changes,
+  not the messages. With `ground_contact:=false` all the people keep their estimated height and the floor is the
+  depth plane, `camera_height` m below the camera, or the lowest vertex of all people (smoothed).
   With `follow` the orbit centre is the mean pelvis of the people.
 - Speed: all the people of a message are posed by one batched SMPL-X forward on the GPU, about 5 ms per message
   for 1 to 8 people on the RTX 4090 (about 25 ms for 8 with `device:=cpu`). Only the newest message is drawn,
@@ -138,13 +144,17 @@ ros2 run smplx_viewer smplx_viewer --ros-args -p camera_tilt_deg:=15.0 -p camera
 | `topic` | `/human_smplx` | `SmplxArray` topic |
 | `smplx_model` | Multi-HMR `SMPLX_NEUTRAL.npz` | SMPL-X model file |
 | `device` | `cuda` | SMPL-X forward (`cpu` is used if CUDA is not available) |
-| `camera_tilt_deg` | `0.0` | camera pitch, > 0 looking down (levels the floor) |
-| `camera_height` | `0.0` | camera height above the floor in m, `0` = estimate from the lowest vertex |
-| `floor_alpha` | `0.05` | smoothing of the estimated floor (EMA weight of the new frame) |
+| `ground_contact` | `true` | lower foot of every person on the floor |
+| `depth_topic`, `camera_info_topic` | `/camera/camera/aligned_depth_to_color/image_raw`, `/camera/camera/color/camera_info` | floor plane from depth (`depth_topic:=''` = off) |
+| `floor_period` | `1.0` | s between floor fits |
+| `camera_tilt_deg` | `0.0` | camera pitch, > 0 looking down: levels the floor without depth |
+| `camera_height` | `0.0` | only with `ground_contact:=false` and no depth: camera height in m, `0` = lowest vertex |
+| `floor_alpha` | `0.05` | smoothing of that lowest-vertex floor (EMA weight of the new frame) |
 | `min_score`, `max_persons`, `timeout` | `0.0`, `8`, `1.0` | people filter, max shown, s before hiding |
 | `follow` | `true` | orbit centre follows the people |
 | `camera_distance`, `camera_azimuth`, `camera_altitude` | `4.0`, `0.0`, `0.3` | initial orbit camera |
 | `width`, `height`, `fps` | `1280`, `720`, `30` | window |
+| `fullscreen` | `false` | start in borderless full screen; at runtime **F11** or **Alt+Enter** toggle it and **ESC** leaves it (ESC closes the viewer when windowed). Disabled while `record_video` is on |
 | `show_info`, `stats_period` | `true`, `10.0` | on-screen rate/people, s between timing logs (`0` = off) |
 | `record_video`, `video_path` | `false`, `smplx_viewer.mp4` | save the window as mp4 |
 
