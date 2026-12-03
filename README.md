@@ -153,8 +153,14 @@ ros2 run smplx_viewer smplx_viewer --ros-args -p camera_tilt_deg:=15.0 -p camera
 - `smplx_offline`: max precision, whole-sequence refinement, writes `.npz` on Ctrl+C or `idle_timeout`:
   `ros2 run human_smplx_estimator smplx_offline --ros-args -p output:=~/recordings/run1.npz -p idle_timeout:=15.0`
 - `human_pose_estimator` (YOLOv8) -> `human_motion_refiner` (tracking + FLK): `ros2 run human_pose_estimator human_pose_estimator`,
-  then `ros2 run human_motion_refiner human_motion_refiner`. The refiner needs FLK cloned into
+  then `ros2 run human_motion_refiner human_motion_refiner --ros-args -p use_input_ids:=false` (YOLO ids are per-frame
+  indices, so the refiner must track). The refiner needs FLK cloned into
   `src/human_motion_refiner/human_motion_refiner/FLK` ([PARCO-LAB/FLK](https://github.com/PARCO-LAB/FLK), follow its instructions).
+  On the SMPL-X output (keeps the stable ids of `smplx_realtime`):
+  `ros2 run human_motion_refiner human_motion_refiner --ros-args -r /human_poses:=/human_poses_smplx`.
+  Options: `use_input_ids` (default `true`; `false` = track with Hungarian matching, needed for YOLO), `max_match_dist` (m, `0.5`),
+  `max_lost_frames` (`30`, a person who comes back within this keeps the id), `max_predict_frames` (`10`, missing people
+  are predicted by FLK for this many frames), `max_distance` (m, `3.0`, farther people are dropped).
 - `tools/bag_feeder.py`: replay a recorded bag into the camera topics (see its docstring).
 
 Do not run `smplx_realtime`, `smplx_offline` and `human_smplx_estimator` at the same time (same topics).

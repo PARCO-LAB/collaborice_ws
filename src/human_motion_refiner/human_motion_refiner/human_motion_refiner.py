@@ -6,8 +6,6 @@ from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import Point, Pose
 from custom_msg.msg import SkeletonArray, Skeleton
 import numpy as np
-from cv_bridge import CvBridge
-import cv2
 
 import colorsys
 
@@ -50,63 +48,46 @@ def id_to_color(idx: int) -> tuple[int, int, int]:
     r, g, b = colorsys.hsv_to_rgb(h, s, v)
     return r, g, b
 
-def compute_distance(A,B):
-    distances = np.zeros(A.shape[0])
-    for i in range(A.shape[0]):
-        distances[i] = np.linalg.norm(A[i,:]-B[i,:])
-    return np.nanmean(distances), distances
+def mean_joint_distance(A, B):
+    """Mean distance between the joints present (not NaN) in both (17, 3) skeletons; inf if none in common."""
+    d = np.linalg.norm(A - B, axis=1)
+    d = d[np.isfinite(d)]
+    return float(d.mean()) if d.size else np.inf
 
-# Global variables useful for hungarian matching
-lost_ext = {}
-max_id = -1
-prev = None
 
-def hugarian_tracking(prev_ext,now_ext):
-    global lost_ext, max_id
-    n_prev = list(prev_ext.keys())
-    n_now = list(now_ext.keys())
-    
-    prev = np.array(list(prev_ext.values()))
-    now = np.array(list(now_ext.values()))
-    
-    # lost_ext = {} # temp
+class IdTracker:
+    """Stable integer ids by Hungarian matching on the mean joint distance against the last skeleton of each track.
+    A pair further than max_dist is not matched (new id). Unmatched tracks are kept for max_missed frames so that
+    a person who reappears gets the old id back."""
 
-    if lost_ext:
-        n_prev += list(lost_ext.keys())
-        lost = np.array(list(lost_ext.values()))
-        if prev.shape[0] == 0:
-            prev = lost
-        else:
-            prev = np.vstack((prev,lost))
-        for key, value in lost_ext.items():
-            prev_ext[key] = value
-        lost_ext = {}
-    
-    max_id = max([int(n) for n in n_prev]+[int(n) for n in n_prev])
-    cost_matrix = np.full((np.max([len(n_prev),len(n_now)]),np.max([len(n_prev),len(n_now)])),  np.nan)
-    for i in range(len(n_prev)):
-        for j in range(len(n_now)):
-                A = prev[i,:,:3]
-                B = now[j,:,:3]
-                cost_matrix[i,j], _ = compute_distance(A,B)
-    if not np.all(np.isnan(cost_matrix)):
-        cost_matrix = np.nan_to_num(cost_matrix,nan=np.nanmax(cost_matrix))
-    else:
-        cost_matrix = np.nan_to_num(cost_matrix,nan=10)
-    
-    cost_matrix[cost_matrix > 0.5] += 1
-    row_indices, col_indices = linear_sum_assignment(cost_matrix)    
+    def __init__(self, max_dist=0.5, max_missed=30):
+        self.max_dist, self.max_missed = max_dist, max_missed
+        self.tracks = {}  # id -> [last skeleton (17, 3), frames missed]
+        self.next_id = 0
 
-    for j in row_indices:
-        # it means it's fake so it's lost
-        if col_indices[j] >= len(n_now):
-            # lost.append(prev[j,:]) 
-            lost_ext[n_prev[j]] = prev_ext[n_prev[j]]
-        elif j >= len(n_prev):
-            now_ext[str(max_id + 1)] = now_ext.pop(n_now[col_indices[j]])
-        else:    
-            now_ext[n_prev[j]] = now_ext.pop(n_now[col_indices[j]])
-    return now_ext
+    def update(self, skeletons):
+        """List of (17, 3) skeletons -> list of ids, same order."""
+        track_ids = list(self.tracks)
+        ids = [None] * len(skeletons)
+        if track_ids and skeletons:
+            cost = np.array([[mean_joint_distance(self.tracks[t][0], X) for X in skeletons] for t in track_ids])
+            rows, cols = linear_sum_assignment(np.where(np.isfinite(cost), cost, 1e6))
+            for r, c in zip(rows, cols):
+                if cost[r, c] <= self.max_dist:
+                    ids[c] = track_ids[r]
+        matched = set(ids)
+        for t in track_ids:
+            if t not in matched:
+                self.tracks[t][1] += 1
+                if self.tracks[t][1] > self.max_missed:
+                    del self.tracks[t]
+        for i, X in enumerate(skeletons):
+            if ids[i] is None:
+                ids[i] = self.next_id
+                self.next_id += 1
+            self.tracks[ids[i]] = [X, 0]
+        return ids
+
 
 def make_skeleton_markerarray(skeletons: dict,  frame_id: str = "map",timestamp=rclpy.clock.Clock().now().to_msg()):
     """
@@ -181,102 +162,90 @@ def make_skeleton_markerarray(skeletons: dict,  frame_id: str = "map",timestamp=
 
 class MotionRefiner(Node):
     def __init__(self):
-        super().__init__('human_motion_refiner')        
+        super().__init__('human_motion_refiner')
+        # True (default): the input ids are already stable (smplx_realtime / smplx_offline), no re-tracking.
+        # Set it to False for human_pose_estimator, whose person_id is only the detection index of the frame.
+        self.use_input_ids = self.declare_parameter('use_input_ids', True).value
+        self.max_distance = self.declare_parameter('max_distance', 3.0).value              # m, centroid depth
+        self.max_predict_frames = self.declare_parameter('max_predict_frames', 10).value   # FLK predict() while missing
+        self.tracker = IdTracker(max_dist=self.declare_parameter('max_match_dist', 0.5).value,
+                                 max_missed=self.declare_parameter('max_lost_frames', 30).value)
+
         self.pose_sub = Subscriber(self, SkeletonArray, '/human_poses')
         self.rgb_sub =  Subscriber(self, Image, '/camera/camera/color/image_raw')
-        
+
         self.ts = TimeSynchronizer([self.rgb_sub, self.pose_sub],100)
         self.ts.registerCallback(self.callback)
-        
+
         self.refined_pose_pub = self.create_publisher(SkeletonArray, '/human_poses_refined', 10)
         self.marker_pub = self.create_publisher(MarkerArray, '/visualization_skeletons', 10)
-        
-        self.bridge = CvBridge()
+
         print("Waiting for synchronized messages...")
 
-        self.skeletons = {}
+        self.skeletons = {}  # id -> [FLK, frames missed]
 
     def callback(self, rgb_msg, pose_msg):
-        global prev
-        rgb_image = self.bridge.imgmsg_to_cv2(rgb_msg, 'bgr8')
-
         data = {}
-        for i,person in enumerate(pose_msg.skeletons):
-            person_id = person.person_id
-            if person_id not in data.keys():
-                empty = np.empty((len(COCO_KEYPOINT_NAMES),3))
-                empty[:] = np.nan
-                data[person_id] = empty
-            for j,kp in enumerate(person.keypoints):
-                kp_label = person.keypoint_names[j]
-                kp_id = COCO_KEYPOINT_NAMES.index(kp_label)
-                data[person_id][kp_id,:] = [kp.position.x,
-                                            kp.position.y,
-                                            kp.position.z]
-        
-        # Remove skeletons which centroids that are more than 3 meters
-        persons_to_remove = []
-        for person in data.keys(): # Iterate over a copy of keys to allow modification during iteration
-            centroid = np.nanmean(data[person],axis=0)
-            if centroid[2] > 3:
-                persons_to_remove.append(person)
-        for person in persons_to_remove:
-            data.pop(person)
+        for person in pose_msg.skeletons:
+            X = data.setdefault(int(person.person_id), np.full((len(COCO_KEYPOINT_NAMES), 3), np.nan))
+            for kp, kp_label in zip(person.keypoints, person.keypoint_names):
+                X[COCO_KEYPOINT_NAMES.index(kp_label)] = [kp.position.x, kp.position.y, kp.position.z]
+
+        # Remove skeletons without joints or whose centroid is more than max_distance metres away
+        data = {k: X for k, X in data.items()
+                if np.isfinite(X).any() and np.nanmean(X[:, 2]) <= self.max_distance}
+
+        # Stable ids
+        ids = list(data) if self.use_input_ids else self.tracker.update(list(data.values()))
+        measured = dict(zip(ids, data.values()))
+
+        # Filtering time: correct() with a measurement, predict() for a short while when a person is missing
         now = {}
+        for person_id, X in measured.items():
+            if person_id not in self.skeletons:
+                print(person_id, 'is new')
+                flk = FLK(fs=30, skeleton=X.ravel().copy(), keypoints=COCO_KEYPOINT_NAMES, latency=0,
+                          ema_filter_value=0.5)
+                flk.akf.is_RNN_enabled = False
+                self.skeletons[person_id] = [flk, 0]
+                now[person_id] = X
+            else:
+                self.skeletons[person_id][1] = 0
+                now[person_id] = np.array(self.skeletons[person_id][0].correct(X.ravel().copy()),
+                                          dtype=float).reshape(-1, 3)
+        for person_id in list(self.skeletons):
+            if person_id in measured:
+                continue
+            self.skeletons[person_id][1] += 1
+            if self.skeletons[person_id][1] > self.max_predict_frames:
+                del self.skeletons[person_id]
+            else:
+                now[person_id] = np.array(self.skeletons[person_id][0].predict(), dtype=float).reshape(-1, 3)
 
-        if data:    
-            # Hungarian tracking algorithm
-            now = data
-            if now == {}:
-                return
-            if prev is not None:
-                now = hugarian_tracking(prev,now)
-            prev = now
-        
-        # Filtering time
-        if now:
-            for incoming_id, incoming_measures in now.items():
-                incoming_measures = incoming_measures.reshape(-1, 1)
-                if incoming_id not in list(self.skeletons.keys()):
-                    print(incoming_id,'is new')
-                    flk = FLK( fs=30, skeleton=incoming_measures, keypoints=COCO_KEYPOINT_NAMES,latency=0, ema_filter_value=0.5)
-                    flk.akf.is_RNN_enabled = False
-                    self.skeletons[incoming_id] = flk
-                else:
-                    if np.any(incoming_measures):
-                        filtered_skeleton = self.skeletons[incoming_id].correct(incoming_measures)
-                    else:
-                        filtered_skeleton = self.skeletons[incoming_id].predict()
-                    now[incoming_id] = np.array(filtered_skeleton).reshape(-1,3)
-            
+        # Publish result as SkeletonArray (empty when nobody is there, so that consumers and RViz clear)
+        skeleton_array = SkeletonArray()
+        skeleton_array.header = rgb_msg.header  # Global header (timestamp + frame)
+        for person_id in sorted(now):
+            keypoints = now[person_id]
+            skeleton = Skeleton()
+            skeleton.header = rgb_msg.header
+            skeleton.person_id = int(person_id)
+            for idx,name in enumerate(COCO_KEYPOINT_NAMES):
+                if np.isnan(keypoints[idx]).any():
+                    continue
+                # Create Pose for this keypoint
+                pose = Pose()
+                pose.position.x, pose.position.y, pose.position.z = (float(v) for v in keypoints[idx])
+                pose.orientation.w = 1.0  # identity quaternion
+                skeleton.keypoints.append(pose)
+                skeleton.keypoint_names.append(name)
+            skeleton_array.skeletons.append(skeleton)
+        self.refined_pose_pub.publish(skeleton_array)
 
-            # Publish result as SkeltonArray
-            skeleton_array = SkeletonArray()
-            skeleton_array.header = rgb_msg.header  # Global header (timestamp + frame)
-            for person_id, keypoints in now.items():
-                keypoints = np.array(keypoints)
-                skeleton = Skeleton()
-                skeleton.header = rgb_msg.header
-                skeleton.person_id = person_id
-                for idx,name in enumerate(COCO_KEYPOINT_NAMES):
-                    if np.isnan(keypoints[idx,0]):
-                        continue 
-                    # Create Pose for this keypoint
-                    pose = Pose()
-                    pose.position.x = keypoints[idx,0]
-                    pose.position.y = keypoints[idx,1]
-                    pose.position.z = keypoints[idx,2]
-                    pose.orientation.w = 1.0  # identity quaternion
-                    skeleton.keypoints.append(pose)
-                    skeleton.keypoint_names.append(name)
-                # Add this skeleton to the array
-                skeleton_array.skeletons.append(skeleton)
-            self.refined_pose_pub.publish(skeleton_array)
+        # Publish for RVIZ
+        makers = make_skeleton_markerarray(now, frame_id="camera", timestamp=pose_msg.header.stamp)
+        self.marker_pub.publish(makers)
 
-            # Publish for RVIZ
-            makers = make_skeleton_markerarray(now, frame_id="camera", timestamp=pose_msg.header.stamp)
-            self.marker_pub.publish(makers)
-            
 
 def main(args=None):
     rclpy.init(args=args)
