@@ -2,17 +2,26 @@
 
 RGB-D camera (RealSense) -> Multi-HMR + depth refinement + WiLoR hands -> `/human_smplx` (SMPL-X) at ~30 Hz.
 
-Requirements: Ubuntu + ROS 2 (tested on 24.04 / Jazzy), NVIDIA GPU with CUDA (tested on RTX 4090), RealSense D4xx.
+## Setup from scratch (RealSense + SMPL-X)
 
-## Install
+Target: a new machine with Ubuntu 24.04, ROS 2 Jazzy, an NVIDIA GPU (CUDA) and a RealSense D4xx (USB 3 port and cable).
 
 ```bash
-# 1. system packages
-sudo apt install git wget python3-virtualenv python3-colcon-common-extensions \
-     ros-$ROS_DISTRO-cv-bridge ros-$ROS_DISTRO-realsense2-camera
+# 1. NVIDIA driver (then reboot)
+sudo ubuntu-drivers install && sudo reboot
+nvidia-smi                                   # must list the GPU
 
-# 2. clone + Python env
-source /opt/ros/$ROS_DISTRO/setup.bash
+# 2. ROS 2 Jazzy: https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html (ros-jazzy-desktop)
+
+# 3. RealSense driver + ROS wrapper + build tools
+sudo apt install git wget python3-virtualenv python3-colcon-common-extensions \
+     ros-jazzy-cv-bridge ros-jazzy-realsense2-camera
+sudo wget -O /etc/udev/rules.d/99-realsense-libusb.rules \
+     https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger      # then replug the camera
+
+# 4. clone + Python env
+source /opt/ros/jazzy/setup.bash
 git clone https://github.com/PARCO-LAB/collaborice_ws.git ~/collaborice_ws
 cd ~/collaborice_ws
 python3 -m virtualenv --system-site-packages .venv
@@ -20,17 +29,19 @@ source .venv/bin/activate
 pip install -r requirements.txt
 python -c "import torch; print(torch.cuda.is_available())"    # must print True
 
-# 3. models (cloned inside the package, gitignored)
+# 5. models (cloned inside the package, gitignored)
 cd src/human_smplx_estimator/human_smplx_estimator
 git clone https://github.com/naver/multi-hmr.git multihmr
 git clone https://github.com/rolpotamias/WiLoR.git wilor
 mkdir -p wilor/mano_data
 wget https://huggingface.co/spaces/rolpotamias/WiLoR/resolve/main/pretrained_models/wilor_final.ckpt -P wilor/pretrained_models/
 
-# 4. build (NOT with --symlink-install, it bypasses the venv)
+# 6. build (NOT with --symlink-install, it bypasses the venv)
 cd ~/collaborice_ws
 colcon build --packages-select custom_msg human_smplx_estimator
 ```
+
+Check the camera before going on: `ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true`, then `ros2 topic hz /camera/camera/color/image_raw`.
 
 Files to download by hand (free licence, non-commercial):
 
@@ -46,7 +57,7 @@ The Multi-HMR checkpoint is downloaded automatically on the first run. Without `
 
 Each terminal needs:
 ```bash
-source /opt/ros/$ROS_DISTRO/setup.bash
+source /opt/ros/jazzy/setup.bash
 source ~/collaborice_ws/.venv/bin/activate
 source ~/collaborice_ws/install/setup.bash
 ```
@@ -71,6 +82,33 @@ Record an AMASS-style `.npz` (stop with Ctrl+C):
 ```bash
 ros2 run human_smplx_estimator smplx_recorder --ros-args -p output:=~/recordings/test_stageii.npz
 ```
+
+## Topics and messages
+
+All coordinates are in the camera frame (`frame_id: camera`), metres; rotations are axis-angle (rad).
+Message definitions: `src/custom_msg/msg/`. Inspect with `ros2 topic echo /human_smplx --once`.
+
+**`/human_smplx`** (`custom_msg/SmplxArray`): `header` + `persons[]`, one `SmplxPerson` per tracked person.
+
+| Field | Type / size | Meaning |
+|---|---|---|
+| `person_id` | uint32 | stable id (tracked across frames) |
+| `score` | float32 | detection confidence |
+| `betas` | float32[10] | body shape |
+| `global_orient` | float32[3] | root orientation |
+| `body_pose` | float32[63] | 21 body joints |
+| `left_hand_pose`, `right_hand_pose` | float32[45] each | 15 finger joints per hand (WiLoR; rest pose if `use_hands:=false`) |
+| `jaw_pose`, `expression` | float32[3], float32[10] | face (not refined: do not rely on them) |
+| `transl` | float32[3] | pelvis position |
+| `joints` | Point[127] | 3D SMPL-X joints, SMPL-X order (index 0 = pelvis) |
+
+**`/human_poses_smplx`** (`custom_msg/SkeletonArray`): `header` + `skeletons[]`, one `Skeleton` per person, same format as `/human_poses` of the YOLO pipeline.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `person_id` | uint32 | same id as in `/human_smplx` |
+| `keypoints` | Pose[14] | 3D position (`orientation.w = 1`, unused) |
+| `keypoint_names` | string[14] | `LEye, REye, LShoulder, RShoulder, LElbow, RElbow, LWrist, RWrist, LHip, RHip, LKnee, RKnee, LAnkle, RAnkle` (same order as `keypoints`) |
 
 ## Other nodes
 
