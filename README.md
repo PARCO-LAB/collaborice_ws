@@ -38,7 +38,7 @@ wget https://huggingface.co/spaces/rolpotamias/WiLoR/resolve/main/pretrained_mod
 
 # 6. build (NOT with --symlink-install, it bypasses the venv)
 cd ~/collaborice_ws
-colcon build --packages-select custom_msg human_smplx_estimator
+colcon build --packages-select custom_msg human_smplx_estimator smplx_viewer
 ```
 
 Check the camera before going on: `ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true`, then `ros2 topic hz /camera/camera/color/image_raw`.
@@ -71,6 +71,9 @@ ros2 run human_smplx_estimator smplx_realtime
 
 # terminal 3: check
 ros2 topic hz /human_smplx
+
+# terminal 4 (optional): 3D view of the SMPL-X meshes
+ros2 run smplx_viewer smplx_viewer
 ```
 
 - Inputs: `/camera/camera/color/image_raw`, `/camera/camera/color/camera_info`, `/camera/camera/aligned_depth_to_color/image_raw`
@@ -110,6 +113,41 @@ Message definitions: `src/custom_msg/msg/`. Inspect with `ros2 topic echo /human
 | `keypoints` | Pose[14] | 3D position (`orientation.w = 1`, unused) |
 | `keypoint_names` | string[14] | `LEye, REye, LShoulder, RShoulder, LElbow, RElbow, LWrist, RWrist, LHip, RHip, LKnee, RKnee, LAnkle, RAnkle` (same order as `keypoints`) |
 
+## Viewer
+
+`smplx_viewer` opens a raylib window (COMETH-viewer `SceneSMPL`, deferred shading + shadows) with the SMPL-X meshes
+of the newest `/human_smplx` message. Needs a display; `raylib` comes from `requirements.txt`.
+
+```bash
+ros2 run smplx_viewer smplx_viewer
+ros2 run smplx_viewer smplx_viewer --ros-args -p camera_tilt_deg:=15.0 -p camera_height:=1.3   # level floor
+```
+
+- Camera: Ctrl + left drag orbit, Ctrl + right drag pan, wheel zoom, Esc closes. The default view looks from the RGB-D camera.
+- Multi-person: every message is the full set of people. One mesh per person, coloured by `person_id` (8 colours),
+  at most `max_persons`. A person missing from a message disappears immediately; everybody is hidden after
+  `timeout` s without messages.
+- Floor: one floor for everybody, at the lowest vertex of all people (smoothed), or fixed with `camera_height`.
+  With `follow` the orbit centre is the mean pelvis of the people.
+- Speed: all the people of a message are posed by one batched SMPL-X forward on the GPU, about 5 ms per message
+  for 1 to 8 people on the RTX 4090 (about 25 ms for 8 with `device:=cpu`). Only the newest message is drawn,
+  so a slow viewer skips messages instead of lagging. Timings are logged every `stats_period` s.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `topic` | `/human_smplx` | `SmplxArray` topic |
+| `smplx_model` | Multi-HMR `SMPLX_NEUTRAL.npz` | SMPL-X model file |
+| `device` | `cuda` | SMPL-X forward (`cpu` is used if CUDA is not available) |
+| `camera_tilt_deg` | `0.0` | camera pitch, > 0 looking down (levels the floor) |
+| `camera_height` | `0.0` | camera height above the floor in m, `0` = estimate from the lowest vertex |
+| `floor_alpha` | `0.05` | smoothing of the estimated floor (EMA weight of the new frame) |
+| `min_score`, `max_persons`, `timeout` | `0.0`, `8`, `1.0` | people filter, max shown, s before hiding |
+| `follow` | `true` | orbit centre follows the people |
+| `camera_distance`, `camera_azimuth`, `camera_altitude` | `4.0`, `0.0`, `0.3` | initial orbit camera |
+| `width`, `height`, `fps` | `1280`, `720`, `30` | window |
+| `show_info`, `stats_period` | `true`, `10.0` | on-screen rate/people, s between timing logs (`0` = off) |
+| `record_video`, `video_path` | `false`, `smplx_viewer.mp4` | save the window as mp4 |
+
 ## Other nodes
 
 - `smplx_offline`: max precision, whole-sequence refinement, writes `.npz` on Ctrl+C or `idle_timeout`:
@@ -127,4 +165,7 @@ Do not run `smplx_realtime`, `smplx_offline` and `human_smplx_estimator` at the 
 - `torch.cuda.is_available()` is `False`: check `nvidia-smi` and the torch wheel.
 - No output: check the three input topics with `ros2 topic hz`; depth must be aligned to colour.
 - `hands disabled` warning: `wilor/`, `wilor_final.ckpt` or `MANO_RIGHT.pkl` missing.
+- Viewer does not open: it needs a display (`DISPLAY` set; over ssh use `ssh -X` or a virtual display such as `xvfb-run`,
+  which renders in software and is slow). `SMPL-X on cpu` in its log: CUDA is not visible to the venv.
+- Viewer slows down `smplx_realtime` (same GPU): run it with `-p device:=cpu`.
 - Stop a node with `kill -9` on the python process (the `ros2 run` wrapper survives); never use `pkill -f` with a pattern matching your own command.

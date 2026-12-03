@@ -19,4 +19,5 @@ scikit-image
 yacs
 timm
 chumpy @ git+https://github.com/mattloper/chumpy
+raylib  # smplx_viewer
 # optional (offline hand refinement): mediapipe
